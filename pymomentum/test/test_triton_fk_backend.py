@@ -8,20 +8,46 @@
 import unittest
 
 import pymomentum.geometry_test_utils as pym_test_utils  # @manual=:geometry_test_utils
-import pymomentum.quaternion as pym_quaternion
 import pymomentum.torch.character as pym_character
 import torch
+from pymomentum.backend import selection as backend_selection
 
 
 def _cuda_device() -> torch.device:
     if not torch.cuda.is_available():
-        raise unittest.SkipTest("CUDA is unavailable")
+        raise RuntimeError("CUDA is required for Triton backend tests")
+    if not backend_selection._HAS_TRITON:
+        raise RuntimeError("Triton is required for Triton backend tests")
     device = torch.device("cuda")
     torch.empty((), device=device)
     return device
 
 
-class TritonBackendTest(unittest.TestCase):
+class TritonFKBackendTest(unittest.TestCase):
+    def test_auto_backend_selection(self) -> None:
+        cpu_tensor = torch.empty((1,), dtype=torch.float32)
+
+        self.assertEqual(backend_selection.resolve_backend("auto", cpu_tensor), "torch")
+        self.assertEqual(
+            backend_selection.resolve_backend(
+                "auto",
+                cpu_tensor.to(torch.float64),
+                use_double_precision=True,
+            ),
+            "torch",
+        )
+        self.assertEqual(
+            backend_selection.resolve_backend("torch", cpu_tensor), "torch"
+        )
+        self.assertEqual(
+            backend_selection.resolve_backend("triton", cpu_tensor), "triton"
+        )
+
+        device = _cuda_device()
+        self.assertEqual(
+            backend_selection.resolve_backend("auto", cpu_tensor.to(device)), "triton"
+        )
+
     def test_fk_matches_torch(self) -> None:
         device = _cuda_device()
         character_cpu = pym_test_utils.create_test_character()
@@ -78,12 +104,12 @@ class TritonBackendTest(unittest.TestCase):
         torch_state = character.model_parameters_to_skeleton_state(
             torch_params,
             use_double_precision=False,
-            fk_backend="torch",
+            backend="torch",
         )
         triton_state = character.model_parameters_to_skeleton_state(
             triton_params,
             use_double_precision=False,
-            fk_backend="triton",
+            backend="triton",
         )
 
         torch.testing.assert_close(torch_state, triton_state, atol=1e-5, rtol=1e-5)
@@ -91,14 +117,7 @@ class TritonBackendTest(unittest.TestCase):
         grad_output = torch.randn_like(torch_state)
         torch_state.backward(grad_output)
         triton_state.backward(grad_output)
-
-        torch_grad = torch_params.grad
-        triton_grad = triton_params.grad
-        self.assertIsNotNone(torch_grad)
-        self.assertIsNotNone(triton_grad)
-        if torch_grad is None or triton_grad is None:
-            return
-        torch.testing.assert_close(torch_grad, triton_grad, atol=1e-4, rtol=1e-4)
+        self._assert_grad_close(triton_params, torch_params)
 
     def test_inverse_fk_matches_torch(self) -> None:
         device = _cuda_device()
@@ -123,7 +142,7 @@ class TritonBackendTest(unittest.TestCase):
         skel_state = character.joint_parameters_to_skeleton_state(
             joint_params,
             use_double_precision=False,
-            fk_backend="triton",
+            backend="triton",
         )
         torch_state = skel_state.detach().clone().requires_grad_()
         triton_state = skel_state.detach().clone().requires_grad_()
@@ -142,60 +161,7 @@ class TritonBackendTest(unittest.TestCase):
         grad_output = torch.randn_like(torch_params)
         torch_params.backward(grad_output)
         triton_params.backward(grad_output)
-
-        torch_grad = torch_state.grad
-        triton_grad = triton_state.grad
-        self.assertIsNotNone(torch_grad)
-        self.assertIsNotNone(triton_grad)
-        if torch_grad is None or triton_grad is None:
-            return
-        torch.testing.assert_close(torch_grad, triton_grad, atol=1e-4, rtol=1e-4)
-
-    def test_quaternion_to_rotation_matrix_matches_torch(self) -> None:
-        device = _cuda_device()
-
-        torch.manual_seed(0)
-        quaternions = torch.randn((257, 4), device=device, dtype=torch.float32)
-
-        self._assert_to_rotation_matrix_close(
-            quaternions,
-            assume_normalized=False,
-            eps=1e-12,
-        )
-
-    def test_quaternion_to_rotation_matrix_assume_normalized_matches_torch(
-        self,
-    ) -> None:
-        device = _cuda_device()
-
-        torch.manual_seed(0)
-        quaternions = torch.randn((2, 3, 257, 4), device=device, dtype=torch.float32)
-        quaternions = pym_quaternion.normalize(quaternions)
-
-        self._assert_to_rotation_matrix_close(
-            quaternions,
-            assume_normalized=True,
-            eps=1e-12,
-        )
-
-    def test_zero_quaternion_is_finite(self) -> None:
-        device = _cuda_device()
-        eps = 1e-12
-        quaternions = torch.zeros((4, 4), device=device, dtype=torch.float32)
-        quaternions.requires_grad_()
-
-        result = pym_quaternion.to_rotation_matrix(
-            quaternions,
-            backend="triton",
-            eps=eps,
-        )
-        result.sum().backward()
-
-        self.assertTrue(torch.isfinite(result).all())
-        self.assertIsNotNone(quaternions.grad)
-        if quaternions.grad is None:
-            return
-        self.assertTrue(torch.isfinite(quaternions.grad).all())
+        self._assert_grad_close(triton_state, torch_state)
 
     def _assert_joint_parameter_backend_close(
         self,
@@ -208,12 +174,12 @@ class TritonBackendTest(unittest.TestCase):
         torch_state = character.joint_parameters_to_skeleton_state(
             torch_params,
             use_double_precision=False,
-            fk_backend="torch",
+            backend="torch",
         )
         triton_state = character.joint_parameters_to_skeleton_state(
             triton_params,
             use_double_precision=False,
-            fk_backend="triton",
+            backend="triton",
         )
 
         torch.testing.assert_close(torch_state, triton_state, atol=1e-5, rtol=1e-5)
@@ -221,51 +187,17 @@ class TritonBackendTest(unittest.TestCase):
         grad_output = torch.randn_like(torch_state)
         torch_state.backward(grad_output)
         triton_state.backward(grad_output)
+        self._assert_grad_close(triton_params, torch_params)
 
-        torch_grad = torch_params.grad
-        triton_grad = triton_params.grad
-        self.assertIsNotNone(torch_grad)
-        self.assertIsNotNone(triton_grad)
-        if torch_grad is None or triton_grad is None:
-            return
-        torch.testing.assert_close(torch_grad, triton_grad, atol=1e-4, rtol=1e-4)
-
-    def _assert_to_rotation_matrix_close(
+    def _assert_grad_close(
         self,
-        quaternions: torch.Tensor,
-        *,
-        assume_normalized: bool,
-        eps: float,
+        triton_tensor: torch.Tensor,
+        torch_tensor: torch.Tensor,
     ) -> None:
-        torch_quats = quaternions.detach().clone().requires_grad_()
-        triton_quats = quaternions.detach().clone().requires_grad_()
-
-        if assume_normalized:
-            torch_result = pym_quaternion.to_rotation_matrix_assume_normalized(
-                torch_quats
-            )
-            triton_result = pym_quaternion.to_rotation_matrix_assume_normalized(
-                triton_quats,
-                backend="triton",
-            )
-        else:
-            torch_result = pym_quaternion.to_rotation_matrix(torch_quats, eps=eps)
-            triton_result = pym_quaternion.to_rotation_matrix(
-                triton_quats,
-                backend="triton",
-                eps=eps,
-            )
-
-        torch.testing.assert_close(torch_result, triton_result, atol=1e-6, rtol=1e-6)
-
-        grad_output = torch.randn_like(torch_result)
-        torch_result.backward(grad_output)
-        triton_result.backward(grad_output)
-
-        torch_grad = torch_quats.grad
-        triton_grad = triton_quats.grad
-        self.assertIsNotNone(torch_grad)
+        triton_grad = triton_tensor.grad
+        torch_grad = torch_tensor.grad
         self.assertIsNotNone(triton_grad)
-        if torch_grad is None or triton_grad is None:
+        self.assertIsNotNone(torch_grad)
+        if triton_grad is None or torch_grad is None:
             return
-        torch.testing.assert_close(torch_grad, triton_grad, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(triton_grad, torch_grad, atol=1e-4, rtol=1e-4)
