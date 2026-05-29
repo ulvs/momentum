@@ -449,10 +449,10 @@ build = { cmd = "cmake --build build/$PIXI_ENVIRONMENT_NAME/cpp --config Release
 build_dev = { cmd = "cmake --build build/$PIXI_ENVIRONMENT_NAME/cpp --config Debug --parallel", depends-on = [
     "config",
 ] }
-test = { cmd = "cmd /c \"set PATH=build\\$PIXI_ENVIRONMENT_NAME\\cpp\\Release;%PATH% & ctest --test-dir build/$PIXI_ENVIRONMENT_NAME/cpp --output-on-failure --build-config Release\"", depends-on = [
+test = { cmd = "cmd /c \"set PATH=%CD%/build/$PIXI_ENVIRONMENT_NAME/cpp/Release;%CD%/build/$PIXI_ENVIRONMENT_NAME/cpp/axel/Release;%PATH% & ctest --test-dir build/$PIXI_ENVIRONMENT_NAME/cpp --output-on-failure --build-config Release\"", depends-on = [
     "build",
 ] }
-test_dev = { cmd = "cmd /c \"set PATH=build\\$PIXI_ENVIRONMENT_NAME\\cpp\\Debug;%PATH% & ctest --test-dir build/$PIXI_ENVIRONMENT_NAME/cpp --output-on-failure --build-config Debug\"", depends-on = [
+test_dev = { cmd = "cmd /c \"set PATH=%CD%/build/$PIXI_ENVIRONMENT_NAME/cpp/Debug;%CD%/build/$PIXI_ENVIRONMENT_NAME/cpp/axel/Debug;%PATH% & ctest --test-dir build/$PIXI_ENVIRONMENT_NAME/cpp --output-on-failure --build-config Debug\"", depends-on = [
     "build_dev",
 ] }
 hello_world = { cmd = "build/$PIXI_ENVIRONMENT_NAME/cpp/Release/hello_world.exe", depends-on = [

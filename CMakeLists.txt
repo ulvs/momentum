@@ -214,6 +214,16 @@ endif()
 # TODO: Make Axel as a separate project and change to find_package(axel CONFIG REQUIRED)
 add_subdirectory(axel)
 
+# Put axel's shared library output in the same folder as all the other momentum
+# DLLs/EXEs so that Windows' executable-directory DLL search finds it without
+# requiring callers to manipulate PATH. Without this, axel lands in
+# build/<env>/cpp/axel/<config>/ and every viewer/test fails to load with
+# STATUS_DLL_NOT_FOUND (0xC0000135).
+set_target_properties(axel PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
 #===============================================================================
 # Build momentum
 #===============================================================================
